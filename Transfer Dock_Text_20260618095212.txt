@@ -1,0 +1,220 @@
+```python
+import streamlit as st
+import pandas as pd
+import json
+import os
+from datetime import datetime
+
+# --- CONFIGURATION ---
+st.set_page_config(page_title="Attendance & Leave Hub", page_icon="💼", layout="wide")
+
+DATA_FILE = "attendance_data.json"
+
+# --- DATA MANAGEMENT ---
+def load_data():
+    """Load application data from a JSON file (mimics localStorage)."""
+    if not os.path.exists(DATA_FILE):
+        return {
+            "archive": [],
+            "rules": [{"id": 1, "text": "Standard hours are 9:00 AM to 5:00 PM.", "author": "System", "date": "2026-06-01"}],
+            "punches": {} # Format: {"email@domain.com": {"YYYY-MM-DD": {"in": "HH:MM", "out": "HH:MM"}}}
+        }
+    with open(DATA_FILE, "r") as f:
+        return json.load(f)
+
+def save_data(data):
+    """Save application data to a JSON file."""
+    with open(DATA_FILE, "w") as f:
+        json.dump(data, f, indent=4)
+
+# Initialize data state
+if "app_data" not in st.session_state:
+    st.session_state.app_data = load_data()
+
+# --- AUTHENTICATION LOGIC ---
+if "user" not in st.session_state:
+    st.session_state.user = None
+
+def login(name, email, dob, role):
+    st.session_state.user = {"name": name, "email": email, "dob": dob, "role": role}
+    st.success(f"Logged in successfully as {role}!")
+
+def logout():
+    st.session_state.user = None
+    st.rerun()
+
+# --- LOGIN SCREEN ---
+if st.session_state.user is None:
+    st.markdown("<h1 style='text-align: center;'>💼 Office Portal Login</h1>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: gray;'>Sign in with your credentials to access the hub.</p>", unsafe_allow_html=True)
+    
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        with st.form("login_form"):
+            name = st.text_input("Full Name", placeholder="e.g. John Doe")
+            email = st.text_input("Office Email ID", placeholder="name@company.com")
+            dob = st.date_input("Date of Birth")
+            role = st.selectbox("Employee Type", ["NORMAL", "TL"])
+            
+            submit = st.form_submit_button("Secure Sign In", use_container_width=True)
+            if submit:
+                if name and email:
+                    login(name, email, str(dob), role)
+                    st.rerun()
+                else:
+                    st.error("Please fill in Name and Email.")
+    st.stop() # Stop rendering the rest of the app until logged in
+
+# --- MAIN WORKSPACE ---
+user = st.session_state.user
+data = st.session_state.app_data
+
+# Top Navigation Bar
+col_nav1, col_nav2 = st.columns([3, 1])
+with col_nav1:
+    st.title("💼 Attendance & Leave Hub")
+with col_nav2:
+    st.write(f"**{user['name']}**")
+    st.caption(f"{user['email']} | Badge: **{user['role']}**")
+    if st.button("Log Out"):
+        logout()
+
+st.divider()
+
+# Tab Navigation
+tab1, tab2, tab3, tab4 = st.tabs([
+    "📊 Dashboard & Punch", 
+    "📈 Attendance Analyzer", 
+    "🗄️ Monthly Archive & Search", 
+    "⚙️ Settings & Rules"
+])
+
+# --- TAB 1: DASHBOARD ---
+with tab1:
+    st.subheader("Realtime Punch Console")
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    current_time_str = now.strftime("%H:%M:%S")
+    
+    st.write(f"**Date:** {today_str}")
+    st.write(f"**Current Time:** {current_time_str}")
+    
+    # Initialize user's punch record for today if it doesn't exist
+    if user['email'] not in data['punches']:
+        data['punches'][user['email']] = {}
+    if today_str not in data['punches'][user['email']]:
+        data['punches'][user['email']][today_str] = {"in": None, "out": None}
+        
+    today_punches = data['punches'][user['email']][today_str]
+    
+    col_punch1, col_punch2 = st.columns(2)
+    with col_punch1:
+        st.info(f"**Clocked In:** {today_punches['in'] or '—'}")
+    with col_punch2:
+        st.info(f"**Clocked Out:** {today_punches['out'] or '—'}")
+        
+    col_btn1, col_btn2 = st.columns(2)
+    with col_btn1:
+        if st.button("Punch In", use_container_width=True, disabled=today_punches['in'] is not None):
+            today_punches['in'] = current_time_str
+            save_data(data)
+            st.success("Punched In!")
+            st.rerun()
+            
+    with col_btn2:
+        if st.button("Punch Out", use_container_width=True, disabled=today_punches['out'] is not None or today_punches['in'] is None):
+            today_punches['out'] = current_time_str
+            # Add to archive automatically upon punching out
+            data['archive'].append({
+                "Date": today_str,
+                "Name": user['name'],
+                "Role": user['role'],
+                "Check In": today_punches['in'],
+                "Check Out": today_punches['out']
+            })
+            save_data(data)
+            st.success("Punched Out and saved to Archive!")
+            st.rerun()
+
+# --- TAB 2: ATTENDANCE ANALYZER ---
+with tab2:
+    if user['role'] != 'TL':
+        st.warning("⚠️ **Employee Read-Only Mode**\n\nOnly Team Leaders (TL) can upload or audit Excel attendance sheets.")
+    else:
+        st.subheader("TL Access: Upload Monthly Excel")
+        uploaded_file = st.file_uploader("Upload Excel File (.xlsx, .xls)", type=['xlsx', 'xls'])
+        
+        if uploaded_file is not None:
+            try:
+                # Read the excel file using pandas
+                df = pd.read_excel(uploaded_file)
+                st.success("File successfully analyzed!")
+                st.write("📋 **Audited Excel Results**")
+                st.dataframe(df, use_container_width=True)
+            except Exception as e:
+                st.error(f"Error reading file. Ensure it is a valid Excel document. Error: {e}")
+
+# --- TAB 3: DATA ARCHIVE & SEARCH ---
+with tab3:
+    st.subheader("🗄️ Monthly Data Archive")
+    st.write("Search and download historical attendance records.")
+    
+    # Convert archive list to Pandas DataFrame for easy viewing/filtering
+    archive_df = pd.DataFrame(data['archive'])
+    
+    if archive_df.empty:
+        st.info("No archive data available yet.")
+    else:
+        search_date = st.date_input("Search by Date", value=None)
+        
+        filtered_df = archive_df
+        if search_date:
+            filtered_df = archive_df[archive_df["Date"] == str(search_date)]
+            
+        st.dataframe(filtered_df, use_container_width=True, hide_index=True)
+        
+        # Export functionality
+        csv = filtered_df.to_csv(index=False).encode('utf-8')
+        st.download_button(
+            label="Download Data as CSV",
+            data=csv,
+            file_name='attendance_archive.csv',
+            mime='text/csv',
+        )
+
+# --- TAB 4: SETTINGS & RULES ---
+with tab4:
+    st.subheader("📜 Official Office Rules")
+    
+    # TL Add Rule Section
+    if user['role'] == 'TL':
+        with st.expander("🛡️ TL Access: Add New Rule", expanded=True):
+            with st.form("add_rule_form"):
+                new_rule = st.text_input("Type a new office policy...")
+                if st.form_submit_button("Post Rule"):
+                    if new_rule:
+                        rule_entry = {
+                            "id": len(data['rules']) + 1,
+                            "text": new_rule,
+                            "author": user['name'],
+                            "date": datetime.now().strftime("%Y-%m-%d")
+                        }
+                        data['rules'].append(rule_entry)
+                        save_data(data)
+                        st.success("Rule posted!")
+                        st.rerun()
+                    else:
+                        st.error("Rule text cannot be empty.")
+    
+    # Display Rules
+    for rule in reversed(data['rules']):
+        st.info(f"**{rule['text']}** \n*Posted by {rule['author']} on {rule['date']}*")
+        
+    st.divider()
+    st.subheader("⚙️ Backend System Rules")
+    if user['role'] != 'TL':
+        st.error("🔒 View Only Mode. Only TLs can modify operational settings.")
+    else:
+        st.write("System configuration parameters would go here.")
+
+```
